@@ -110,15 +110,10 @@ COPY --from=ffmpeg-builder /usr/local/lib/ /usr/local/lib/
 COPY --from=ffmpeg-builder /usr/local/include/ /usr/local/include/
 RUN ldconfig
 
-# Clone and build zap-stream-core (pinned commit so patch applies reliably)
+# Build zap-stream-core from THIS repo's source (already contains the NVENC patch).
+# Build context is the repo root, so copy the workspace in.
 WORKDIR /build
-RUN git clone https://github.com/v0l/zap-stream-core.git \
-    && cd zap-stream-core \
-    && git checkout 36046cf0f975c95b4ca575a0da447b213a46a7d1
-
-# Apply NVENC encoder preference patch (verified clean against pinned commit)
-COPY nvenc_fix.patch /tmp/nvenc_fix.patch
-RUN cd /build/zap-stream-core && patch -p1 < /tmp/nvenc_fix.patch && rm /tmp/nvenc_fix.patch
+COPY . /build/zap-stream-core
 
 # Build with pipeline feature (includes ffmpeg + NVENC support)
 WORKDIR /build/zap-stream-core
