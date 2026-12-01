@@ -5,7 +5,7 @@ use anyhow::{Result, bail};
 use ffmpeg_rs_raw::ffmpeg_sys_the_third::{
     AV_CODEC_FLAG_GLOBAL_HEADER, AV_CODEC_FLAG_LOW_DELAY, AVColorRange, AVColorSpace, AVPixelFormat,
     AVRational, av_color_range_from_name, av_color_space_from_name, av_get_pix_fmt, av_q2d,
-    avcodec_find_encoder,
+    avcodec_find_encoder, avcodec_find_encoder_by_name,
 };
 use ffmpeg_rs_raw::{Encoder, cstr, free_cstr, get_ffmpeg_error_msg, rstr};
 use serde::{Deserialize, Serialize};
@@ -225,7 +225,38 @@ impl VideoVariant {
                 bail!("No available encoder for codec {}", &self.codec);
             }
 
-            let encoder_name = rstr!((*encoder).name);
+            // Prefer NVIDIA NVENC hardware encoder for H.264/HEVC when available
+            let mut chosen_encoder = encoder;
+            let mut is_nvenc = false;
+            {
+                use ffmpeg_rs_raw::ffmpeg_sys_the_third::AVCodecID;
+                let nvenc_name = if codec_id == AVCodecID::H264 {
+                    Some("h264_nvenc")
+                } else if codec_id == AVCodecID::HEVC {
+                    Some("hevc_nvenc")
+                } else {
+                    None
+                };
+                if let Some(name) = nvenc_name {
+                    let cn = cstr!(name);
+                    let nv = avcodec_find_encoder_by_name(cn);
+                    free_cstr!(cn);
+                    if !nv.is_null() {
+                        chosen_encoder = nv;
+                        is_nvenc = true;
+                    }
+                }
+            }
+
+            let encoder_name = rstr!((*chosen_encoder).name);
+            if is_nvenc {
+                // NVENC-specific tuning: use low-latency preset, disable B-frames
+                // (HLS last-mile wants fast switching; bframes hurt segment latency)
+                opt.insert("preset".to_string(), "p4".to_string());
+                opt.insert("tune".to_string(), "ll".to_string());
+                opt.insert("rc".to_string(), "vbr".to_string());
+                opt.insert("zerolatency".to_string(), "1".to_string());
+            }
             if encoder_name == "libx264" {
                 if let Some(preset) = &self.preset {
                     opt.insert("preset".to_string(), preset.clone());
@@ -239,7 +270,7 @@ impl VideoVariant {
                 opt.insert("forced-idr".to_string(), "1".to_string());
             }
 
-            let enc = Encoder::new_with_codec(encoder)?
+            let enc = Encoder::new_with_codec(chosen_encoder)?
                 .with_bitrate(self.bitrate as _)
                 .with_width(self.width as _)
                 .with_height(self.height as _)
